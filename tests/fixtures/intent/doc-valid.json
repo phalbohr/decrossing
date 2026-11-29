@@ -1,0 +1,1 @@
+{"schema_version":1,"status":"active","branch":"1-role-badges","services":{"user-service":{"endpoints":{"owns":["PATCH /api/v1/users/{id}/roles"],"uses":[{"resource":"GET /api/v1/users/{id}","used_by":["frontend"]}]}},"frontend":{"routes":{"owns":["/admin/users/:id/badges"]},"types":{"owns":["BadgeRole"]}}}}

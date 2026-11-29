@@ -1,0 +1,15 @@
+schema_version: 1
+status: active
+branch: 1-user-roles-card
+services:
+  user-service:
+    endpoints:
+      uses:
+        - resource: PATCH /api/v1/users/{id}/roles
+          used_by: [frontend]
+        - resource: GET /api/v1/users/{id}
+          used_by: [frontend]
+  frontend:
+    routes:
+      owns:
+        - /users/:id/roles

@@ -1,0 +1,15 @@
+{
+  "feature": { "project_id": 103, "iid": 1 },
+  "ref": "analytics#1",
+  "issue_state": "opened",
+  "note_id": 2134520,
+  "author": { "id": 79, "username": "dev-c", "name": "Dev C" },
+  "created_at": "2026-11-27T10:00:02.000Z",
+  "updated_at": "2026-11-27T10:00:02.000Z",
+  "status": "active",
+  "branch": "7-role-audit",
+  "entries": [
+    { "id": "user-service / endpoints / PATCH /api/v1/users/{}/roles", "service": "user-service", "type": "endpoints", "relation": "uses", "used_by": ["analytics"], "text": "PATCH /api/v1/users/{id}/roles" }
+  ],
+  "agreed": []
+}

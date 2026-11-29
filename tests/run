@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+  printf 'tests/run: bash 4.4 or newer required, found %s (use /opt/homebrew/bin/bash)\n' "$BASH_VERSION" >&2
+  exit 7
+fi
+
+for tool in shellcheck bats jq yq; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf 'tests/run: missing tool: %s\n' "$tool" >&2
+    exit 7
+  fi
+done
+
+shellcheck -x -s bash bin/decrossing lib/*.sh tests/fakes/glab tests/fakes/fakelab.bash tests/fixtures/seed.bash tests/run tests/run-live
+shellcheck -x -s bash -e SC2154 tests/helpers/*.bash
+
+suites=(tests/unit)
+if [[ -d tests/integration ]]; then
+  suites+=(tests/integration)
+fi
+
+files=()
+for suite in "${suites[@]}"; do
+  files+=("$suite"/*.bats)
+done
+
+logs=$(mktemp -d)
+pids=()
+for file in "${files[@]}"; do
+  bats "$file" >"$logs/$(basename "$file").log" 2>&1 &
+  pids+=("$!")
+done
+
+status=0
+for index in "${!pids[@]}"; do
+  wait "${pids[index]}" || status=1
+done
+for file in "${files[@]}"; do
+  cat "$logs/$(basename "$file").log"
+done
+rm -rf "$logs"
+exit "$status"

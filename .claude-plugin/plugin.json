@@ -1,0 +1,5 @@
+{
+  "name": "decrossing",
+  "version": "0.1.0",
+  "description": "Negotiates shared interface contracts between features in different GitLab repositories while Claude Code sessions work in parallel."
+}

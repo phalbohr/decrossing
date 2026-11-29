@@ -1,0 +1,1 @@
+{"schema_version":1,"status":"active","branch":"1-role-badges","services":{"frontend":{"endpoints":{"uses":[{"resource":"PATCH /api/v1/users/{id}/roles"}]}}},"agreed":[{"resource":"user-service / endpoints / PATCH /api/v1/users/{}/roles","owner":"user-service#1","consumer":"frontend#1","discussion":"user-service#1 / 8f3c2a1b9d","proposal_note_id":2134567}]}

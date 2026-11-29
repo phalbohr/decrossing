@@ -1,0 +1,16 @@
+{
+  "feature": { "project_id": 102, "iid": 1 },
+  "ref": "frontend#1",
+  "issue_state": "opened",
+  "note_id": 2134510,
+  "author": { "id": 78, "username": "dev-b", "name": "Dev B" },
+  "created_at": "2026-11-27T10:00:01.000Z",
+  "updated_at": "2026-11-27T10:00:01.000Z",
+  "status": "active",
+  "branch": "1-role-badges",
+  "entries": [
+    { "id": "user-service / endpoints / PATCH /api/v1/users/{}/roles", "service": "user-service", "type": "endpoints", "relation": "uses", "used_by": ["frontend"], "text": "PATCH /api/v1/users/{id}/roles" },
+    { "id": "frontend / routes / /admin/users/{}/badges", "service": "frontend", "type": "routes", "relation": "owns", "used_by": null, "text": "/admin/users/:id/badges" }
+  ],
+  "agreed": []
+}

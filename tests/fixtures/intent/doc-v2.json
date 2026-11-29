@@ -1,0 +1,1 @@
+{"schema_version":2,"status":"active","branch":"1-role-badges","services":{"frontend":{"routes":{"owns":["/admin/users/:id/badges"]}}}}

@@ -1,0 +1,16 @@
+schema_version: 1
+status: active
+branch: 2-user-item-history
+services:
+  inventory-service:
+    events:
+      uses:
+        - resource: item.moved
+          used_by: [user-service]
+  user-service:
+    tables:
+      owns:
+        - user_item_history
+    endpoints:
+      owns:
+        - GET /api/v1/users/{id}/item-history

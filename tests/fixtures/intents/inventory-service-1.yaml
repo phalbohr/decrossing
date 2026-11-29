@@ -1,0 +1,8 @@
+schema_version: 1
+status: active
+branch: 1-storage-bin
+services:
+  inventory-service:
+    tables:
+      owns:
+        - item_location

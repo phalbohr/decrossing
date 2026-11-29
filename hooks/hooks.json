@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "SessionStart": [ { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/decrossing\" hook session-start", "timeout": 10 } ] } ],
+    "SessionEnd":   [ { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/decrossing\" hook session-end", "timeout": 10 } ] } ],
+    "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/decrossing\" hook user-prompt-submit", "timeout": 5 } ] } ],
+    "PreToolUse":   [ { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                        "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/decrossing\" hook pre-tool-use", "timeout": 120 } ] } ]
+  }
+}

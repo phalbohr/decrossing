@@ -1,0 +1,15 @@
+{
+  "name": "decrossing-marketplace",
+  "description": "Marketplace for the decrossing plugin.",
+  "owner": {
+    "name": "decrossing maintainers"
+  },
+  "plugins": [
+    {
+      "name": "decrossing",
+      "source": "./",
+      "description": "Negotiates shared interface contracts between features in different GitLab repositories while Claude Code sessions work in parallel.",
+      "version": "0.1.0"
+    }
+  ]
+}

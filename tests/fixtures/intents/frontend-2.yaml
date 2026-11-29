@@ -1,0 +1,13 @@
+schema_version: 1
+status: active
+branch: 2-location-author
+services:
+  user-service:
+    endpoints:
+      uses:
+        - resource: GET /api/v1/users/{id}
+          used_by: [frontend]
+  frontend:
+    routes:
+      owns:
+        - /items/:id

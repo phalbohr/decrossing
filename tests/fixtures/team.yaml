@@ -1,0 +1,14 @@
+scope:
+  groups: [sandbox/services]
+  projects: [other/landing]
+  exclude: []
+block_mode: service
+push_check: true
+branch_pattern: '^(?:[\w-]+/)?(\d+)-'
+resource_types: [endpoints, tables, events, routes]
+owns_uses_conflict: true
+hook_mode: deny
+bash_allow: []
+max_counter_rounds: 2
+message_max_bytes: 16384
+intent_max_bytes: 65536

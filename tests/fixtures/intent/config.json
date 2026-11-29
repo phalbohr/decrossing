@@ -1,0 +1,1 @@
+{"branch_pattern":"^(?:[\\w-]+/)?(\\d+)-","resource_types":["endpoints","tables","events","routes"]}

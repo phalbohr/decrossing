@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+group=${DECROSSING_SANDBOX_GROUP:?}
+ids=${LIVE_IDS_FILE:?}
+args=("$@")
+path=
+skip=0
+for a in "${args[@]}"; do
+  if (( skip )); then
+    skip=0
+    continue
+  fi
+  case $a in
+    api) ;;
+    -X|--method|--input|-H|--header|-f|-F|--field|--raw-field|--hostname) skip=1 ;;
+    -*) ;;
+    *) path=$a; break ;;
+  esac
+done
+dec=${path%%\?*}
+dec=${dec//%2F/\/}
+ok=0
+case $dec in
+  user|graphql) ok=1 ;;
+  projects/*|groups/*)
+    rest=${dec#*/}
+    first=${rest%%/*}
+    if [[ $first == "$group" || $first == "$group"/* || $dec == "projects/$group"* || $dec == "groups/$group"* ]]; then
+      ok=1
+    elif [[ $first =~ ^[0-9]+$ ]] && grep -qx "$first" "$ids"; then
+      ok=1
+    fi
+    ;;
+esac
+if (( ! ok )); then
+  printf 'glab-guard: refused path outside the sandbox group: %s\n' "$path" >&2
+  exit 1
+fi
+if [[ -n ${LIVE_REQ_LOG:-} ]]; then
+  s=$EPOCHREALTIME
+  glab "$@"
+  rc=$?
+  printf '%s %s %s %s\n' "$s" "$EPOCHREALTIME" "$$" "${args[*]}" | cut -c1-200 >> "$LIVE_REQ_LOG"
+  exit $rc
+fi
+exec glab "$@"

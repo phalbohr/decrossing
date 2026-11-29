@@ -1,0 +1,478 @@
+#!/usr/bin/env bash
+
+dir=${FAKE_GLAB_DIR:-}
+if [[ -z $dir ]]; then
+  printf 'FAKE_GLAB_DIR is not set\n' >&2
+  exit 1
+fi
+
+if [[ ${1:-} != api ]]; then
+  printf 'unsupported: %s\n' "${1:-}" >&2
+  exit 1
+fi
+shift
+
+method=GET
+input=
+endpoint=
+gql_query=
+while (( $# > 0 )); do
+  case $1 in
+    -f|-F|--raw-field|--field)
+      if (( $# < 2 )); then
+        printf 'missing value for %s\n' "$1" >&2
+        exit 1
+      fi
+      case $2 in
+        query=*) gql_query=${2#query=} ;;
+        *)
+          printf 'unsupported field: %s\n' "$2" >&2
+          exit 1
+          ;;
+      esac
+      shift 2
+      ;;
+    -X|--method|--input|-H|--header|--hostname)
+      if (( $# < 2 )); then
+        printf 'missing value for %s\n' "$1" >&2
+        exit 1
+      fi
+      case $1 in
+        -X|--method) method=$2 ;;
+        --input) input=$2 ;;
+      esac
+      shift 2
+      ;;
+    --hostname=*|--header=*)
+      shift
+      ;;
+    -*)
+      printf 'unsupported flag: %s\n' "$1" >&2
+      exit 1
+      ;;
+    *)
+      endpoint=$1
+      shift
+      ;;
+  esac
+done
+
+method=${method^^}
+query=
+if [[ $endpoint == *\?* ]]; then
+  query=${endpoint#*\?}
+  endpoint=${endpoint%%\?*}
+fi
+endpoint=${endpoint#/}
+printf '%s %s\n' "$method" "${endpoint}${query:+?$query}" >> "$dir/requests.log"
+
+reason() {
+  case $1 in
+    400) printf "Bad Request" ;;
+    401) printf "Unauthorized" ;;
+    403) printf 'Forbidden' ;;
+    404) printf 'Not Found' ;;
+    429) printf 'Too Many Requests' ;;
+    500) printf 'Internal Server Error' ;;
+    503) printf 'Service Unavailable' ;;
+    *) printf 'Error' ;;
+  esac
+}
+
+http_fail() {
+  printf 'HTTP %s %s\n{"message":"%s %s"}\n' "$1" "$(reason "$1")" "$1" "$2" >&2
+  exit 1
+}
+
+fault_result() {
+  local file=$dir/faults.tsv fm fp fr fc index hit=
+  local -a rows=()
+  [[ -f $file ]] || return 1
+  mapfile -t rows < "$file"
+  for index in "${!rows[@]}"; do
+    IFS=$'\t' read -r fm fp fr fc <<<"${rows[index]}"
+    if [[ $fm == "$method" && $endpoint =~ $fp && $fc != 0 ]]; then
+      hit=$fr
+      if (( fc > 0 )); then
+        rows[index]=$(printf '%s\t%s\t%s\t%s' "$fm" "$fp" "$fr" $((fc - 1)))
+      fi
+      break
+    fi
+  done
+  [[ -n $hit ]] || return 1
+  printf '%s\n' "${rows[@]}" > "$file"
+  printf '%s' "$hit"
+}
+
+result=$(fault_result) && {
+  case $result in
+    offline)
+      printf 'Get "https://gitlab.example/api/v4/%s": dial tcp: lookup gitlab.example: no such host\n' "$endpoint" >&2
+      exit 1
+      ;;
+    timeout)
+      exit 124
+      ;;
+    *)
+      http_fail "$result" "$(reason "$result")"
+      ;;
+  esac
+}
+
+qget() {
+  local -a pairs=()
+  local pair
+  IFS='&' read -ra pairs <<<"$query"
+  for pair in "${pairs[@]}"; do
+    if [[ $pair == "$1="* ]]; then
+      printf '%s' "${pair#*=}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+paginate() {
+  local per page
+  per=$(qget per_page) || per=20
+  page=$(qget page) || page=1
+  jq -c --argjson per "$per" --argjson page "$page" '.[($page - 1) * $per : $page * $per]'
+}
+
+data() {
+  if [[ -f $dir/$1 ]]; then
+    cat "$dir/$1"
+  else
+    printf '[]'
+  fi
+}
+
+tick() {
+  local now
+  now=$(( $(cat "$dir/clock") + 1 ))
+  printf '%s\n' "$now" > "$dir/clock"
+  jq -nr --argjson e "$now" '$e | strftime("%Y-%m-%dT%H:%M:%S.000Z")'
+}
+
+new_id() {
+  local n
+  n=$(cat "$dir/next_id")
+  printf '%s\n' "$((n + 1))" > "$dir/next_id"
+  printf '%s' "$n"
+}
+
+me=$(cat "$dir/current_user" 2>/dev/null)
+me=${FAKE_GLAB_USER:-$me}
+
+user_json() {
+  jq -c --argjson id "$1" '[.[] | select(.id == $id)] | .[0] // empty' "$dir/users.json"
+}
+
+project_json() {
+  jq -c --arg p "$1" '[.[] | select((.id | tostring) == $p or .path_with_namespace == $p or ((.previous_paths // []) | index($p) != null))] | .[0] // empty' "$dir/projects.json"
+}
+
+group_json() {
+  jq -c --arg g "$1" '[.[] | select((.id | tostring) == $g or .full_path == $g)] | .[0] // empty' "$dir/groups.json"
+}
+
+visible_issues() {
+  jq -c --argjson me "$me" --arg state "$(qget state)" '[.[] | select($state == "" or .state == $state) | select((.confidential | not) or ((.author.id // -1) == $me))]'
+}
+
+require_project() {
+  project=$(project_json "$1")
+  [[ -n $project ]] || http_fail 404 "Project Not Found"
+  pid=$(jq -r '.id' <<<"$project")
+}
+
+require_issue() {
+  [[ $2 =~ ^[0-9]+$ ]] || http_fail 404 "Issue Not Found"
+  issue=$(jq -c --argjson iid "$2" --argjson me "$me" '[.[] | select(.iid == $iid) | select((.confidential | not) or ((.author.id // -1) == $me))] | .[0] // empty' "$dir/issues/$1.json" 2>/dev/null)
+  [[ -n $issue ]] || http_fail 404 "Issue Not Found"
+}
+
+discussions_file() {
+  printf '%s/discussions/%s-%s.json' "$dir" "$1" "$2"
+}
+
+discussions_of() {
+  local file
+  file=$(discussions_file "$1" "$2")
+  if [[ -f $file ]]; then
+    cat "$file"
+  else
+    printf '[]'
+  fi
+}
+
+author_json() {
+  local author
+  author=$(user_json "$me")
+  [[ -n $author ]] || http_fail 401 "Unauthorized"
+  printf '%s' "$author"
+}
+
+read_body() {
+  [[ -n $input && -f $input ]] || http_fail 400 "Bad Request"
+  jq -r '.body' "$input"
+}
+
+new_note() {
+  local body=$1 ts=$2 id author
+  id=$(new_id)
+  author=$(author_json)
+  jq -nc --argjson id "$id" --arg body "$body" --arg ts "$ts" --argjson author "$author" \
+    '{id: $id, body: $body, author: $author, created_at: $ts, updated_at: $ts, last_edited_at: $ts, last_edited_by: null, system: false}'
+}
+
+get_user() {
+  local user
+  user=$(user_json "$me")
+  [[ -n $user ]] || http_fail 404 "User Not Found"
+  printf '%s\n' "$user"
+}
+
+get_project() {
+  require_project "$1"
+  printf '%s\n' "$project"
+}
+
+group_projects() {
+  local group ids
+  group=$(group_json "$1")
+  [[ -n $group ]] || http_fail 404 "Group Not Found"
+  ids=$(jq -c '.projects' <<<"$group")
+  jq -c --argjson ids "$ids" '[.[] | select(.id as $i | any($ids[]; . == $i))]' "$dir/projects.json" | paginate
+}
+
+group_issues() {
+  local group ids pids
+  group=$(group_json "$1")
+  [[ -n $group ]] || http_fail 404 "Group Not Found"
+  pids=$(jq -c '.projects[]' <<<"$group")
+  ids=$(while read -r p; do data "issues/$p.json"; done <<<"$pids" | jq -sc 'add // []')
+  jq -c --argjson me "$me" --arg state "$(qget state)" '[.[] | select($state == "" or .state == $state) | select((.confidential | not) or ((.author.id // -1) == $me))]' <<<"$ids" | paginate
+}
+
+project_issues() {
+  require_project "$1"
+  data "issues/$pid.json" | visible_issues | paginate
+}
+
+get_issue() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  printf '%s\n' "$issue"
+}
+
+list_notes() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  local order sort_dir
+  order=$(qget order_by) || order=created_at
+  sort_dir=$(qget sort) || sort_dir=asc
+  discussions_of "$pid" "$2" | jq -c '[.[] | .notes[]]' \
+    | jq -c --arg o "$order" --arg s "$sort_dir" 'sort_by(.[$o]) | if $s == "desc" then reverse else . end' \
+    | paginate
+}
+
+list_discussions() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  discussions_of "$pid" "$2" | paginate
+}
+
+get_discussion() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  local found
+  found=$(discussions_of "$pid" "$2" | jq -c --arg d "$3" '[.[] | select(.id == $d)] | .[0] // empty')
+  [[ -n $found ]] || http_fail 404 "Discussion Not Found"
+  printf '%s\n' "$found"
+}
+
+merge_requests() {
+  require_project "$1"
+  local branch file
+  branch=$(qget source_branch) || branch=
+  file=$dir/mrs/$pid.json
+  if [[ -f $file ]]; then
+    jq -c --arg b "$branch" '[.[] | select($b == "" or .source_branch == $b)]' "$file" | paginate
+  else
+    printf '[]\n' | paginate
+  fi
+}
+
+create_note() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  local body ts note disc file out
+  body=$(read_body)
+  ts=$(tick)
+  note=$(new_note "$body" "$ts")
+  disc=$(jq -nc --arg d "$(printf '%040x' "$(jq -r '.id' <<<"$note")")" --argjson note "$note" '{id: $d, individual_note: true, notes: [$note]}')
+  file=$(discussions_file "$pid" "$2")
+  out=$(discussions_of "$pid" "$2" | jq -c --argjson d "$disc" '. + [$d]') || exit 1
+  printf '%s\n' "$out" > "$file"
+  jq -c '.notes[0]' <<<"$disc"
+}
+
+create_discussion() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  local body ts note disc file out
+  body=$(read_body)
+  ts=$(tick)
+  note=$(new_note "$body" "$ts")
+  disc=$(jq -nc --arg d "$(printf '%040x' "$(jq -r '.id' <<<"$note")")" --argjson note "$note" '{id: $d, individual_note: false, notes: [$note]}')
+  file=$(discussions_file "$pid" "$2")
+  out=$(discussions_of "$pid" "$2" | jq -c --argjson d "$disc" '. + [$d]') || exit 1
+  printf '%s\n' "$out" > "$file"
+  printf '%s\n' "$disc"
+}
+
+add_note() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  get_discussion "$1" "$2" "$3" >/dev/null
+  local body ts note file out
+  body=$(read_body)
+  ts=$(tick)
+  note=$(new_note "$body" "$ts")
+  file=$(discussions_file "$pid" "$2")
+  out=$(discussions_of "$pid" "$2" | jq -c --arg d "$3" --argjson note "$note" 'map(if .id == $d then .notes += [$note] else . end)') || exit 1
+  printf '%s\n' "$out" > "$file"
+  printf '%s\n' "$note"
+}
+
+update_note() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  [[ $3 =~ ^[0-9]+$ ]] || http_fail 404 "Note Not Found"
+  local nid=$3 found author body ts file out actor
+  found=$(discussions_of "$pid" "$2" | jq -c --argjson n "$nid" '[.[] | .notes[] | select(.id == $n)] | .[0] // empty')
+  [[ -n $found ]] || http_fail 404 "Note Not Found"
+  author=$(jq -r '.author.id' <<<"$found")
+  if [[ $author != "$me" ]]; then
+    http_fail 403 "Forbidden"
+  fi
+  body=$(read_body)
+  ts=$(tick)
+  actor=$(author_json)
+  file=$(discussions_file "$pid" "$2")
+  out=$(discussions_of "$pid" "$2" | jq -c --argjson n "$nid" --arg body "$body" --arg ts "$ts" --argjson actor "$actor" \
+    'map(.notes |= map(if .id == $n then .body = $body | .updated_at = $ts | .last_edited_at = $ts | .last_edited_by = $actor else . end))') || exit 1
+  printf '%s\n' "$out" > "$file"
+  jq -c --argjson n "$nid" '[.[] | .notes[] | select(.id == $n)] | .[0]' <<<"$out"
+}
+
+resolve_discussion() {
+  require_project "$1"
+  require_issue "$pid" "$2"
+  local did=$3 resolved ts file out found
+  resolved=$(qget resolved) || resolved=
+  [[ $resolved == true || $resolved == false ]] || http_fail 400 "Bad Request"
+  found=$(discussions_of "$pid" "$2" | jq -c --arg d "$did" '[.[] | select(.id == $d)] | .[0] // empty')
+  [[ -n $found ]] || http_fail 404 "Discussion Not Found"
+  ts=$(tick)
+  file=$(discussions_file "$pid" "$2")
+  out=$(discussions_of "$pid" "$2" | jq -c --arg d "$did" --argjson r "$resolved" --arg ts "$ts" \
+    'map(if .id == $d then .resolved = $r | .notes |= map(.updated_at = $ts | .last_edited_at = $ts) else . end)') || exit 1
+  printf '%s\n' "$out" > "$file"
+  jq -c --arg d "$did" '[.[] | select(.id == $d)] | .[0]' <<<"$out"
+}
+
+graphql_last_edited() {
+  local rest=$gql_query re='n([0-9]+):[[:space:]]*note\(id:[[:space:]]*"gid://gitlab/Note/([0-9]+)"\)'
+  local refs='[]' notes_all='[]'
+  local -a note_files=("$dir"/discussions/*.json)
+  while [[ $rest =~ $re ]]; do
+    refs=$(jq -c --arg a "n${BASH_REMATCH[1]}" --argjson id "${BASH_REMATCH[2]}" '. + [{a: $a, id: $id}]' <<<"$refs")
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+  if [[ -e ${note_files[0]} ]]; then
+    notes_all=$(cat "${note_files[@]}" | jq -sc '[.[] | .[] | .notes[]]')
+  fi
+  jq -nc --argjson refs "$refs" --argjson all "$notes_all" \
+    'def whole: if . == null then null else sub("[.][0-9]+Z$"; "Z") end; reduce $refs[] as $p ({}; . + {($p.a): (($all | map(select(.id == $p.id)) | .[0]) as $n | if $n == null then null else {lastEditedAt: ($n.last_edited_at | whole), lastEditedBy: ($n.last_edited_by | if . == null then null else {username: .username} end), createdAt: ($n.created_at | whole)} end)}) | {data: .}'
+}
+
+strip_fields='def strip: if type == "object" then del(.last_edited_at, .last_edited_by) | with_entries(.value |= strip) elif type == "array" then map(strip) else . end; strip'
+
+route_main() {
+  local n=${#seg[@]} p0=${seg[0]:-} p2=${seg[2]:-} p4=${seg[4]:-} p6=${seg[6]:-}
+  case $method in
+    GET)
+      if (( n == 1 )) && [[ $p0 == user ]]; then
+        get_user
+      elif (( n == 2 )) && [[ $p0 == projects ]]; then
+        get_project "${seg[1]}"
+      elif (( n == 3 )) && [[ $p0 == groups && $p2 == projects ]]; then
+        group_projects "${seg[1]}"
+      elif (( n == 3 )) && [[ $p0 == groups && $p2 == issues ]]; then
+        group_issues "${seg[1]}"
+      elif (( n == 3 )) && [[ $p0 == projects && $p2 == issues ]]; then
+        project_issues "${seg[1]}"
+      elif (( n == 3 )) && [[ $p0 == projects && $p2 == merge_requests ]]; then
+        merge_requests "${seg[1]}"
+      elif (( n == 4 )) && [[ $p0 == projects && $p2 == issues ]]; then
+        get_issue "${seg[1]}" "${seg[3]}"
+      elif (( n == 5 )) && [[ $p0 == projects && $p2 == issues && $p4 == notes ]]; then
+        list_notes "${seg[1]}" "${seg[3]}"
+      elif (( n == 5 )) && [[ $p0 == projects && $p2 == issues && $p4 == discussions ]]; then
+        list_discussions "${seg[1]}" "${seg[3]}"
+      elif (( n == 6 )) && [[ $p0 == projects && $p2 == issues && $p4 == discussions ]]; then
+        get_discussion "${seg[1]}" "${seg[3]}" "${seg[5]}"
+      else
+        unsupported_route
+      fi
+      ;;
+    POST)
+      if (( n == 5 )) && [[ $p0 == projects && $p2 == issues && $p4 == notes ]]; then
+        create_note "${seg[1]}" "${seg[3]}"
+      elif (( n == 5 )) && [[ $p0 == projects && $p2 == issues && $p4 == discussions ]]; then
+        create_discussion "${seg[1]}" "${seg[3]}"
+      elif (( n == 7 )) && [[ $p0 == projects && $p2 == issues && $p4 == discussions && $p6 == notes ]]; then
+        add_note "${seg[1]}" "${seg[3]}" "${seg[5]}"
+      else
+        unsupported_route
+      fi
+      ;;
+    PUT)
+      if (( n == 6 )) && [[ $p0 == projects && $p2 == issues && $p4 == notes ]]; then
+        update_note "${seg[1]}" "${seg[3]}" "${seg[5]}"
+      elif (( n == 6 )) && [[ $p0 == projects && $p2 == issues && $p4 == discussions ]]; then
+        resolve_discussion "${seg[1]}" "${seg[3]}" "${seg[5]}"
+      else
+        unsupported_route
+      fi
+      ;;
+    *)
+      unsupported_route
+      ;;
+  esac
+}
+
+unsupported_route() {
+  printf 'unsupported: %s %s\n' "$method" "$endpoint" >&2
+  exit 1
+}
+
+IFS=/ read -ra seg <<<"$endpoint"
+for index in "${!seg[@]}"; do
+  seg[index]=${seg[index]//%2F/\/}
+done
+
+if [[ $endpoint == graphql ]]; then
+  [[ -n $gql_query ]] || http_fail 400 "Bad Request"
+  graphql_last_edited
+  exit 0
+fi
+
+out=$(route_main)
+rc=$?
+if (( rc == 0 )) && [[ -n $out ]]; then
+  printf '%s\n' "$out" | jq -c "$strip_fields"
+fi
+exit $rc

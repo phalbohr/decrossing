@@ -1,0 +1,8 @@
+schema_version: 1
+status: active
+branch: 3-moved-event-actor
+services:
+  inventory-service:
+    events:
+      owns:
+        - item.moved

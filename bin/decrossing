@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+deny_hook() {
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"decrossing: internal error (%s); run decrossing status; to stop decrossing for this session the user runs \\"decrossing config set paused true\\" in a terminal or with ! in the prompt"}}\n' "$1"
+}
+
+shopt -s execfail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+export CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$root}
+
+degraded_cause=
+degraded_tool=
+
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+  export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+  if [[ -z ${DECROSSING_REEXEC:-} ]]; then
+    for candidate in ${DECROSSING_BASH_CANDIDATES:-/opt/homebrew/bin/bash /usr/local/bin/bash}; do
+      if [[ -x $candidate ]] && "$candidate" -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) ))' 2>/dev/null; then
+        export DECROSSING_REEXEC=1
+        exec "$candidate" "$0" "$@"
+      fi
+    done
+  fi
+  degraded_cause="bash 4.4 or newer not found"
+  degraded_tool=bash
+else
+  for tool in jq yq git; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      degraded_cause="$tool not found"
+      degraded_tool=$tool
+      break
+    fi
+  done
+fi
+
+unset DECROSSING_REEXEC
+
+if [[ -n $degraded_cause ]]; then
+  source "$root/lib/degraded.sh"
+  degraded_run "$degraded_cause" "$degraded_tool" "$@"
+  exit $?
+fi
+
+case ${1:-}:${2:-} in
+  hook:pre-tool-use|hook:user-prompt-submit) modules="core codec config state hook" ;;
+  *) modules="core codec config gitlab scan compare intent lock protocol state negotiate check inbox watcher session hook commands" ;;
+esac
+
+for module in $modules; do
+  if [[ -f "$root/lib/$module.sh" ]]; then
+    source "$root/lib/$module.sh"
+  fi
+done
+
+usage() {
+  cat >&2 <<'EOF'
+usage: decrossing <command>
+  intent publish [--issue <ref>] [--branch <b>] [--file <yaml>]
+  intent show [<ref>]
+  release [<ref>]
+  unlock <ref>
+  conflicts show [<conflict_id>]
+  msg <type>
+  decision apply
+  status
+  check [--push]
+  config get <key> | config set <key> <value> [--user]
+  watcher run ... | watcher start
+  wait [--timeout <s>]
+  hook session-start | session-end | pre-tool-use | user-prompt-submit
+EOF
+  return 1
+}
+
+main() {
+  local cmd=${1:-} sub=${2:-} fn="" skip=1 route=""
+  case $cmd in
+    intent)
+      case $sub in
+        publish) fn=cmd_intent_publish; skip=2 ;;
+        show) fn=cmd_intent_show; skip=2 ;;
+      esac
+      ;;
+    release) fn=cmd_release ;;
+    unlock) fn=cmd_unlock ;;
+    conflicts)
+      if [[ $sub == show ]]; then fn=cmd_conflicts_show; skip=2; fi
+      ;;
+    msg) fn=cmd_msg ;;
+    decision)
+      if [[ $sub == apply ]]; then fn=cmd_decision_apply; skip=2; fi
+      ;;
+    status) fn=cmd_status ;;
+    check) fn=cmd_check ;;
+    config)
+      case $sub in
+        get|set) fn=cmd_config ;;
+      esac
+      ;;
+    watcher)
+      case $sub in
+        run|start) fn=cmd_watcher ;;
+      esac
+      ;;
+    wait) fn=cmd_wait ;;
+    hook)
+      case $sub in
+        session-start) fn=session_start; skip=2 ;;
+        session-end) fn=session_end; skip=2 ;;
+        pre-tool-use) fn=hook_pre_tool_use; skip=2; route=pre ;;
+        user-prompt-submit) fn=hook_user_prompt_submit; skip=2; route=prompt ;;
+      esac
+      ;;
+  esac
+
+  if [[ -z $fn ]]; then
+    usage
+    return 1
+  fi
+
+  case $route in
+    pre)
+      if ! declare -F "$fn" >/dev/null; then
+        deny_hook "hook function $fn is not available"
+        return 0
+      fi
+      ;;
+    prompt)
+      dx_require_tools jq yq git >/dev/null 2>&1 || return 0
+      declare -F "$fn" >/dev/null || return 0
+      ;;
+    *)
+      dx_require_tools || return $?
+      if ! declare -F "$fn" >/dev/null; then
+        printf 'decrossing: %s is not implemented yet\n' "$fn" >&2
+        return 7
+      fi
+      ;;
+  esac
+
+  shift "$skip"
+  "$fn" "$@"
+}
+
+main "$@"
+exit $?

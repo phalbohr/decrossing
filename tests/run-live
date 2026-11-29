@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+env_file=tests/live/.env
+if [[ -f $env_file ]]; then
+  set -a
+  source "$env_file"
+  set +a
+fi
+
+if [[ -z ${DECROSSING_SANDBOX_GROUP:-} ]]; then
+  printf 'skipped: DECROSSING_SANDBOX_GROUP is not set\n'
+  exit 0
+fi
+
+bats tests/live
